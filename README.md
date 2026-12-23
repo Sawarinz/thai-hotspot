@@ -1,5 +1,7 @@
 # Thailand Hotspot Monitor · ระบบติดตามจุดความร้อน
 
+**Live site · เปิดใช้งาน: https://sawarinz.github.io/thai-hotspot/**
+
 A web map and dashboard for near-real-time NASA FIRMS hotspots over Thailand, built with MapLibre GL JS.
 It is a static site: a GitHub Action fetches new data every 30 minutes and deploys to GitHub Pages, so
 there is no server to run and your FIRMS key never reaches the browser.
@@ -13,7 +15,7 @@ there is no server to run and your FIRMS key never reaches the browser.
   - Overlays: **Land use 2025 (10 m)**, **Forest area 2025**, **Building footprints**, **province and district boundaries**, hotspot heatmap, hotspots-per-province choropleth, place labels
 - **Dashboard** (follows the filters): KPI tiles; hotspots over time stacked by sensor; counts by land use, by sensor and by province (or district); a table of the strongest hotspots; CSV download
 - **7-day history** (scroll down, or click "7-day history" at the top)
-  - Step through the last 7 days **daily or in 12-hour periods** with the play button, the arrows or the time bars. The 12-hour periods (00–12 and 12–24 Thai time) separate the night and afternoon satellite passes.
+  - Step through the last 7 days **daily or in 12-hour periods** with the play button, the arrows or the time bars. Play repeats 10 times, then stops on the newest period (`PLAY_LOOPS` in `js/history.js`). The 12-hour periods (00–12 and 12–24 Thai time) separate the night and afternoon satellite passes.
   - Three map views: **Hotspots**, **Occurrence** (on how many days hotspots were found in each cell) and **Fire events**
   - Its own dashboard: 7-day totals, province or district by period, land use over time, new and continuing fire events, and the largest events. Downloads as CSV.
   - It has its own filters for province, confidence and sensor.
@@ -46,22 +48,13 @@ still recommended: it is the official per-sensor feed for the exact area, and it
 
 No other key is needed. Every map layer uses free, keyless services.
 
-## 2. Publish on GitHub Pages
+## 2. Run your own copy on GitHub Pages
 
-```bash
-cd ThaiHotspot
-git add .
-git commit -m "Thailand hotspot monitor"
-# create an empty repository on github.com first (e.g. thai-hotspot), then:
-git remote add origin https://github.com/<YOUR-USER>/thai-hotspot.git
-git push -u origin main
-```
-
-Then, on GitHub:
-1. **Settings → Secrets and variables → Actions → New repository secret**: name `FIRMS_MAP_KEY`, value = your key.
-2. **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-3. **Actions → "Update hotspots and deploy" → Run workflow** (the first run). After that it runs every 30 minutes.
-4. The site is at `https://<YOUR-USER>.github.io/thai-hotspot/`.
+1. **Fork** this repository, then open the **Actions** tab of your fork and enable workflows.
+2. **Settings → Secrets and variables → Actions → New repository secret**: name `FIRMS_MAP_KEY`, value = your key (recommended).
+3. **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+4. **Actions → "Update hotspots and deploy" → Run workflow** (the first run). After that it runs every 30 minutes.
+5. The site is at `https://<YOUR-USER>.github.io/thai-hotspot/`.
 
 Notes
 - GitHub can delay scheduled runs by 5–15 minutes when it is busy. On public repositories GitHub also disables schedules
@@ -120,3 +113,13 @@ scripts/prepare_boundaries.sh   one-time boundary preparation
 data/boundaries/      provinces, districts, country, name lookup
 .github/workflows/update-and-deploy.yml
 ```
+
+## Contributing and license
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+The code is under the [MIT License](LICENSE). Data and map layers are not covered by it and keep their providers' own terms:
+the boundaries in `data/boundaries/` come from OCHA COD-AB Thailand (CC BY-IGO), and hotspots, imagery and basemaps belong to the
+sources listed above. Check those terms before heavy or commercial use.
+
+> This site shows satellite detections for information only. It is not an official warning system; do not rely on it for emergency decisions.
+> ข้อมูลนี้ใช้เพื่อเป็นข้อมูลประกอบเท่านั้น ไม่ใช่ระบบเตือนภัยอย่างเป็นทางการ
