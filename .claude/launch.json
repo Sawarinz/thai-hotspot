@@ -1,0 +1,14 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "hotspot",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "scripts/dev_server.py",
+        "8011"
+      ],
+      "port": 8011
+    }
+  ]
+}

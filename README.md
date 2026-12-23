@@ -1,0 +1,122 @@
+# Thailand Hotspot Monitor · ระบบติดตามจุดความร้อน
+
+A web map and dashboard for near-real-time NASA FIRMS hotspots over Thailand, built with MapLibre GL JS.
+It is a static site: a GitHub Action fetches new data every 30 minutes and deploys to GitHub Pages, so
+there is no server to run and your FIRMS key never reaches the browser.
+
+**Features**
+- Hotspots from the **last 24 hours or 3 days**, with a filter per sensor: VIIRS NOAA-20, VIIRS NOAA-21, VIIRS S-NPP and MODIS Terra/Aqua
+- Filters for confidence, day/night and province. You can also show hotspots in neighbouring countries for context.
+- Points coloured by age or by sensor, sized by fire radiative power (FRP). Click a point for details.
+- **Layer switcher**
+  - Basemaps: Light, Dark, Streets (OSM), Satellite (Esri), **Topographic (DLG)**, Sentinel-2 cloudless 2023, Daily VIIRS image (NASA GIBS, pick a date)
+  - Overlays: **Land use 2025 (10 m)**, **Forest area 2025**, **Building footprints**, **province and district boundaries**, hotspot heatmap, hotspots-per-province choropleth, place labels
+- **Dashboard** (follows the filters): KPI tiles; hotspots over time stacked by sensor; counts by land use, by sensor and by province (or district); a table of the strongest hotspots; CSV download
+- **7-day history** (scroll down, or click "7-day history" at the top)
+  - Step through the last 7 days **daily or in 12-hour periods** with the play button, the arrows or the time bars. The 12-hour periods (00–12 and 12–24 Thai time) separate the night and afternoon satellite passes.
+  - Three map views: **Hotspots**, **Occurrence** (on how many days hotspots were found in each cell) and **Fire events**
+  - Its own dashboard: 7-day totals, province or district by period, land use over time, new and continuing fire events, and the largest events. Downloads as CSV.
+  - It has its own filters for province, confidence and sensor.
+- Thai / English switch. Works on phones (filters and dashboard open as slide-in panels).
+
+```
+GitHub Action (every 30 min)                     GitHub Pages (static)
+  FIRMS API ──► scripts/fetch_firms.py ──► data/hotspots.json ──► index.html + js/ (MapLibre)
+                 + province/district tagging        data/meta.json
+                 + land-cover sampling (Esri/IO LULC)
+```
+
+---
+
+## 1. Get a FIRMS MAP_KEY (free, takes 1 minute) · วิธีขอ API key
+
+1. Open **https://firms.modaps.eosdis.nasa.gov/api/map_key/**
+2. Enter your email address and click **Submit**.
+3. FIRMS emails you a 32-character **MAP_KEY**.
+4. Optional: check it works:
+   `https://firms.modaps.eosdis.nasa.gov/mapserver/mapkey_status/?MAP_KEY=YOUR_KEY`
+
+The key allows 5,000 requests per 10 minutes. This app uses 8 requests every 30 minutes.
+
+> ไทย: เข้า https://firms.modaps.eosdis.nasa.gov/api/map_key/ → กรอกอีเมล → กด Submit → ระบบจะส่ง MAP_KEY (32 ตัวอักษร) ทางอีเมล
+> นำไปใส่เป็น GitHub Secret ชื่อ `FIRMS_MAP_KEY` (ดูขั้นตอนที่ 2) **ห้ามใส่ key ลงในโค้ดโดยตรง**
+
+**Without a key** the script uses FIRMS' public South-East Asia files instead, so the app works right away. The API is
+still recommended: it is the official per-sensor feed for the exact area, and it keeps working if the public files change.
+
+No other key is needed. Every map layer uses free, keyless services.
+
+## 2. Publish on GitHub Pages
+
+```bash
+cd ThaiHotspot
+git add .
+git commit -m "Thailand hotspot monitor"
+# create an empty repository on github.com first (e.g. thai-hotspot), then:
+git remote add origin https://github.com/<YOUR-USER>/thai-hotspot.git
+git push -u origin main
+```
+
+Then, on GitHub:
+1. **Settings → Secrets and variables → Actions → New repository secret**: name `FIRMS_MAP_KEY`, value = your key.
+2. **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+3. **Actions → "Update hotspots and deploy" → Run workflow** (the first run). After that it runs every 30 minutes.
+4. The site is at `https://<YOUR-USER>.github.io/thai-hotspot/`.
+
+Notes
+- GitHub can delay scheduled runs by 5–15 minutes when it is busy. On public repositories GitHub also disables schedules
+  after 60 days with no commits; re-enable them on the Actions tab.
+- The page checks for new data every 5 minutes and reloads it automatically.
+
+## 3. Run locally
+
+```bash
+pip install shapely              # once
+python3 scripts/fetch_firms.py   # or: FIRMS_MAP_KEY=xxxx python3 scripts/fetch_firms.py
+python3 scripts/dev_server.py    # then open http://127.0.0.1:8010
+```
+
+## Data sources
+
+| Layer | Source | Notes |
+|---|---|---|
+| Hotspots | [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov) (LANCE NRT) | VIIRS 375 m, MODIS 1 km. Times are shown in Thailand time (UTC+7). |
+| Land use 2025 / Forest area | [Impact Observatory / Esri 10 m LULC](https://livingatlas.arcgis.com/landcover/) | The same source is used for the land-use statistics. "Forest" = the Trees class. |
+| Building footprints | OpenStreetMap via [OpenFreeMap](https://openfreemap.org) | Shown at zoom 13 and above. |
+| Admin boundaries | [OCHA COD-AB Thailand](https://data.humdata.org/dataset/cod-ab-tha) (from RTSD) | Province and district names in Thai and English. Prepared with `scripts/prepare_boundaries.sh`. |
+| Satellite | Esri World Imagery, EOX Sentinel-2 cloudless 2023, NASA GIBS daily VIIRS | |
+| Topographic (DLG) | [OpenTopoMap](https://opentopomap.org) | A stand-in until an official RTSD DLG service is available. |
+| Light/Dark basemap | Esri Light/Dark Gray Canvas | |
+
+### Swapping in official Thai services
+Edit `js/config.js`. Each basemap and overlay has a `tiles` or `raster` URL. A WMS layer works as a raster source:
+```js
+raster: 'https://<server>/wms?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=<layer>&STYLES=&SRS=EPSG:3857' +
+        '&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image/png&TRANSPARENT=true'
+```
+The server must allow CORS. To base the land-use **statistics** on another dataset, such as LDD land use or RFD forest
+boundaries, change `sample_landcover()` in `scripts/fetch_firms.py`.
+
+## How fire events are made
+`link_events()` in `scripts/fetch_firms.py` joins hotspots in Thailand that are at most **1 km** and **36 hours** apart, step by step,
+and keeps groups of **3 or more** detections. Change `EVENT_KM`, `EVENT_HOURS` and `EVENT_MIN` at the top of the script to tune this.
+
+- An event is an estimate from satellite detections, not a confirmed fire report. Several satellites can detect the same fire.
+- Events on built-up land seen on 3 or more days are tagged "Possible factory".
+- Days in the history section are Thai calendar days, so totals can differ from the rolling 24-hour and 3-day windows of the live map.
+- The data file keeps 7 days for Thailand and 3 days for neighbouring countries. Older data is not stored.
+
+## Project layout
+```
+index.html            page layout
+css/app.css           styles
+js/app.js             map, filters, layers, popups
+js/dashboard.js       KPI tiles, charts, tables, CSV
+js/history.js         7-day history: time player, map, fire events, dashboard
+js/config.js          layer URLs, colours, classes  ← edit here to change sources
+js/i18n.js            Thai / English text
+scripts/fetch_firms.py      data pipeline (run by the GitHub Action)
+scripts/prepare_boundaries.sh   one-time boundary preparation
+data/boundaries/      provinces, districts, country, name lookup
+.github/workflows/update-and-deploy.yml
+```
