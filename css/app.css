@@ -243,6 +243,7 @@ select { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border
 .player-bar strong { font-size: 15px; font-weight: 600; margin: 0 auto 0 8px; min-width: 0; }
 .icon-btn.play { background: var(--accent); border-color: var(--accent); color: #fff; }
 .icon-btn .solid { fill: currentColor; }
+#histLoop { white-space: nowrap; flex: none; margin-right: 4px; font-variant-numeric: tabular-nums; }
 #histAllBtn { white-space: nowrap; flex: none; }
 #histAllBtn.active { background: var(--text); border-color: var(--text); color: #fff; }
 .timeline { border-radius: 8px; }

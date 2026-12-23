@@ -13,6 +13,7 @@ const DAY = 86400, TZ = 7 * 3600, DAYS = 7;
 const CROP_CLASS = 5, BUILT_CLASS = 7;
 const INDUSTRY_DAYS = 3; // heat on built-up land on this many days is probably a factory, not a fire
 const FRAME_MS = 1200;
+const PLAY_LOOPS = 10; // how many times Play runs through the 7 days before it stops
 
 // number of days, 1..7 (light -> dark); also used for "how recent"
 const DAY_BREAKS = [1, 2, 3, 4, 6];
@@ -31,7 +32,7 @@ const EVENT_SERIES = [
 
 const st = {
   step: 24, mode: 'points', frame: -1, province: '', conf: 'all',
-  sensors: new Set(SENSOR_ORDER), basemap: 'light', timer: null,
+  sensors: new Set(SENSOR_ORDER), basemap: 'light', timer: null, loop: 0,
 };
 let D = null;              // { all, meta, names, prov }
 let frames = [];           // [{t0, t1, partial, rows}]
@@ -70,6 +71,7 @@ export function refreshHistoryLang() {
   if (!D) return;
   fillProvinces();
   popup?.remove();
+  playIcon();
   render();
 }
 
@@ -146,10 +148,13 @@ function stop() {
 }
 function togglePlay() {
   if (st.timer) { stop(); return; }
-  setFrame(st.frame < 0 || st.frame === frames.length - 1 ? 0 : st.frame, true);
+  const last = () => st.frame === frames.length - 1;
+  setFrame(st.frame < 0 || last() ? 0 : st.frame, true);
+  st.loop = 1;
   st.timer = setInterval(() => {
-    setFrame(st.frame + 1, true);
-    if (st.frame === frames.length - 1) stop();
+    if (last()) { st.loop++; playIcon(); }
+    setFrame(last() ? 0 : st.frame + 1, true);
+    if (last() && st.loop >= PLAY_LOOPS) stop(); // finish on the newest period
   }, FRAME_MS);
   playIcon();
 }
@@ -160,6 +165,7 @@ function playIcon() {
     : '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="solid" d="M8 5l11 7-11 7z"/></svg>';
   b.setAttribute('aria-label', st.timer ? t('hPause') : t('hPlay'));
   b.title = st.timer ? t('hPause') : t('hPlay');
+  $('histLoop').textContent = st.timer ? `${t('hLoop')} ${st.loop}/${PLAY_LOOPS}` : '';
 }
 
 function renderTimeline() {
