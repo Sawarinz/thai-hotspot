@@ -75,7 +75,8 @@ def http_get(url: str, data: bytes | None = None, timeout: int = 90) -> bytes:
         except Exception as e:  # noqa: BLE001 - retry any network error
             last = e
             time.sleep(2 * (attempt + 1))
-    raise RuntimeError(f"{url[:90]}... failed: {last}")
+    # Only the host: a FIRMS API URL contains the key, and errors end up in the public meta.json
+    raise RuntimeError(f"{urllib.parse.urlsplit(url).netloc} failed: {last}")
 
 
 def fetch_sensor(code: str, key: str | None) -> list[dict]:
@@ -92,6 +93,8 @@ def fetch_sensor(code: str, key: str | None) -> list[dict]:
     for url in urls:
         text = http_get(url).decode("utf-8", "replace")
         if not text.lstrip().startswith("latitude"):
+            if key:
+                text = text.replace(key, "[key]")
             raise RuntimeError(text.strip()[:200] or "empty response")
         out.extend(csv.DictReader(io.StringIO(text)))
     return out
@@ -202,6 +205,9 @@ def link_events(rows: list[dict]) -> int:
 
 def main() -> int:
     key = os.environ.get("FIRMS_MAP_KEY", "").strip() or None
+    if key and not key.isalnum():
+        print("FIRMS_MAP_KEY should contain only letters and digits; check the saved value", file=sys.stderr)
+        return 1
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=HOURS)
     print(f"Source: {'FIRMS Area API' if key else 'FIRMS public CSV (no key)'}")
@@ -237,8 +243,10 @@ def main() -> int:
                             "latest": latest.isoformat().replace("+00:00", "Z") if latest else None}
             print(f"  {code:5s} {kept:6d} hotspots")
         except Exception as ex:  # noqa: BLE001 - keep other sensors going
-            status[code] = {"ok": False, "count": 0, "error": str(ex)[:300]}
-            print(f"  {code:5s} FAILED: {ex}", file=sys.stderr)
+            # never write the key: meta.json is public
+            msg = str(ex).replace(key, "[key]") if key else str(ex)
+            status[code] = {"ok": False, "count": 0, "error": msg[:300]}
+            print(f"  {code:5s} FAILED: {msg}", file=sys.stderr)
 
     if not any(v["ok"] for v in status.values()):
         print("No sensor could be downloaded; the existing data files were kept", file=sys.stderr)
