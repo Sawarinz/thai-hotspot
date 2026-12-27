@@ -8,23 +8,25 @@ there is no server to run and your FIRMS key never reaches the browser.
 
 **Features**
 - Hotspots from the **last 24 hours or 3 days**, with a filter per sensor: VIIRS NOAA-20, VIIRS NOAA-21, VIIRS S-NPP and MODIS Terra/Aqua
-- Filters for confidence, day/night and province. You can also show hotspots in neighbouring countries for context.
+- **Area filter in four levels: region, province, district and subdistrict (tambon).** Pick from the lists, or click the map to go one level deeper.
+- Filters for confidence and day/night. You can also show hotspots in neighbouring countries for context.
 - Points coloured by age or by sensor, sized by fire radiative power (FRP). Click a point for details.
 - **Layer switcher**
   - Basemaps: Light, Dark, Streets (OSM), Satellite (Esri), **Topographic (DLG)**, Sentinel-2 cloudless 2023, Daily VIIRS image (NASA GIBS, pick a date)
-  - Overlays: **Land use 2025 (10 m)**, **Forest area 2025**, **Building footprints**, **province and district boundaries**, hotspot heatmap, hotspots-per-province choropleth, place labels
-- **Dashboard** (follows the filters): KPI tiles; hotspots over time stacked by sensor; counts by land use, by sensor and by province (or district); a table of the strongest hotspots; CSV download
+  - Overlays: **Land use 2025 (10 m)**, **Forest area 2025**, **Building footprints**, **province, district and subdistrict boundaries** (subdistricts appear once a province is chosen), hotspot heatmap, hotspots-per-province choropleth, place labels
+- **Dashboard** (follows the filters): KPI tiles; hotspots over time stacked by sensor; counts by land use, by sensor, by region and by province, district or subdistrict; a table of the strongest hotspots
+- **CSV download for the selected area only.** The download buttons work after you choose a region, province, district or subdistrict.
 - **7-day history** (scroll down, or click "7-day history" at the top)
   - Step through the last 7 days **daily or in 12-hour periods** with the play button, the arrows or the time bars. Play repeats 10 times, then stops on the newest period (`PLAY_LOOPS` in `js/history.js`). The 12-hour periods (00–12 and 12–24 Thai time) separate the night and afternoon satellite passes.
   - Three map views: **Hotspots**, **Occurrence** (on how many days hotspots were found in each cell) and **Fire events**
-  - Its own dashboard: 7-day totals, province or district by period, land use over time, new and continuing fire events, and the largest events. Downloads as CSV.
-  - It has its own filters for province, confidence and sensor.
+  - Its own dashboard: 7-day totals, province, district or subdistrict by period, land use over time, new and continuing fire events, and the largest events. Downloads as CSV for the selected area.
+  - It has its own filters for area, confidence and sensor.
 - Thai / English switch. Works on phones (filters and dashboard open as slide-in panels).
 
 ```
 GitHub Action (every 30 min)                     GitHub Pages (static)
   FIRMS API ──► scripts/fetch_firms.py ──► data/hotspots.json ──► index.html + js/ (MapLibre)
-                 + province/district tagging        data/meta.json
+                 + subdistrict tagging              data/meta.json
                  + land-cover sampling (Esri/IO LULC)
 ```
 
@@ -63,6 +65,16 @@ Notes
 
 ## 3. Run locally
 
+**On a Mac, double-click `Start Hotspot App.command`.** It downloads the latest hotspots, starts the app and opens it in
+your browser. The first start installs what it needs in this folder (Python 3 is required). Keep the Terminal window open while you use the app,
+and close it to stop. **Update data** at the top of the page downloads new hotspots; this button works only on your own computer.
+
+If macOS blocks the file because you downloaded the project as a ZIP, allow it in **System Settings → Privacy & Security → Open Anyway**.
+
+> ไทย: ดับเบิลคลิก `Start Hotspot App.command` เพื่อเปิดแอป · กดปุ่ม **อัปเดตข้อมูล** บนหน้าเว็บเพื่อดาวน์โหลดข้อมูลใหม่ · ปิดหน้าต่าง Terminal เพื่อหยุดแอป
+
+Or with commands, on any system:
+
 ```bash
 pip install shapely              # once
 python3 scripts/fetch_firms.py   # or: FIRMS_MAP_KEY=xxxx python3 scripts/fetch_firms.py
@@ -76,7 +88,7 @@ python3 scripts/dev_server.py    # then open http://127.0.0.1:8010
 | Hotspots | [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov) (LANCE NRT) | VIIRS 375 m, MODIS 1 km. Times are shown in Thailand time (UTC+7). |
 | Land use 2025 / Forest area | [Impact Observatory / Esri 10 m LULC](https://livingatlas.arcgis.com/landcover/) | The same source is used for the land-use statistics. "Forest" = the Trees class. |
 | Building footprints | OpenStreetMap via [OpenFreeMap](https://openfreemap.org) | Shown at zoom 13 and above. |
-| Admin boundaries | [OCHA COD-AB Thailand](https://data.humdata.org/dataset/cod-ab-tha) (from RTSD) | Province and district names in Thai and English. Prepared with `scripts/prepare_boundaries.sh`. |
+| Admin boundaries | [OCHA COD-AB Thailand](https://data.humdata.org/dataset/cod-ab-tha) (from RTSD) | 77 provinces, 928 districts and 7,425 subdistricts, named in Thai and English. Prepared with `scripts/prepare_boundaries.sh`. |
 | Satellite | Esri World Imagery, EOX Sentinel-2 cloudless 2023, NASA GIBS daily VIIRS | |
 | Topographic (DLG) | [OpenTopoMap](https://opentopomap.org) | A stand-in until an official RTSD DLG service is available. |
 | Light/Dark basemap | Esri Light/Dark Gray Canvas | |
@@ -89,6 +101,13 @@ raster: 'https://<server>/wms?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=<l
 ```
 The server must allow CORS. To base the land-use **statistics** on another dataset, such as LDD land use or RFD forest
 boundaries, change `sample_landcover()` in `scripts/fetch_firms.py`.
+
+## Regions
+Provinces are grouped into the six geographic regions: North (9 provinces), Northeast (20), Central (22), East (7), West (5) and
+South (14). In this grouping Tak is in the West, and Phitsanulok, Sukhothai, Phetchabun, Phichit, Kamphaeng Phet, Nakhon Sawan and Uthai
+Thani are in the Central region. To use another grouping, change `REGIONS` in `scripts/prepare_boundaries.sh` and run it again.
+
+Borders are simplified to keep the site fast, so a hotspot within about 100 m of a border can be counted in the neighbouring subdistrict.
 
 ## How fire events are made
 `link_events()` in `scripts/fetch_firms.py` joins hotspots in Thailand that are at most **1 km** and **36 hours** apart, step by step,
@@ -104,13 +123,16 @@ and keeps groups of **3 or more** detections. Change `EVENT_KM`, `EVENT_HOURS` a
 index.html            page layout
 css/app.css           styles
 js/app.js             map, filters, layers, popups
+js/area.js            regions, provinces, districts, subdistricts: names, borders, selection
 js/dashboard.js       KPI tiles, charts, tables, CSV
 js/history.js         7-day history: time player, map, fire events, dashboard
 js/config.js          layer URLs, colours, classes  ← edit here to change sources
 js/i18n.js            Thai / English text
+Start Hotspot App.command   double-click to start the app on a Mac
 scripts/fetch_firms.py      data pipeline (run by the GitHub Action)
+scripts/dev_server.py       local server, with the endpoint behind "Update data"
 scripts/prepare_boundaries.sh   one-time boundary preparation
-data/boundaries/      provinces, districts, country, name lookup
+data/boundaries/      regions, provinces, districts, subdistricts (one file per province), country, names
 .github/workflows/update-and-deploy.yml
 ```
 

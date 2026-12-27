@@ -12,7 +12,7 @@ pip install shapely
 python3 scripts/fetch_firms.py    # downloads the data, no key needed
 python3 scripts/dev_server.py     # then open http://127.0.0.1:8010
 ```
-There is no build step: edit a file and reload the page.
+On a Mac you can double-click `Start Hotspot App.command` instead. There is no build step: edit a file and reload the page.
 
 ## Before you open a pull request
 - Try the page in Thai and English, and at phone width.

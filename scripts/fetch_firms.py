@@ -5,7 +5,7 @@ Writes:
   data/hotspots.json   compact rows for the web app: Thailand 7 days, neighbours 72 h
   data/meta.json       update time, data source, per-sensor status
 
-Each Thai hotspot is tagged with its province, district, land-cover class
+Each Thai hotspot is tagged with its province, district, subdistrict, land-cover class
 (Esri / Impact Observatory 10 m Land Use Land Cover, sampled at the point) and
 fire event (detections close together in space and time, see link_events).
 
@@ -115,13 +115,10 @@ def norm_conf(raw: str) -> str:
 
 def load_admin():
     country = shape(json.loads((BOUNDS / "country.geojson").read_text())["features"][0]["geometry"])
-    prov = json.loads((BOUNDS / "provinces.geojson").read_text())["features"]
-    dist = json.loads((BOUNDS / "districts.geojson").read_text())["features"]
-    p_geoms = [shape(f["geometry"]) for f in prov]
-    d_geoms = [shape(f["geometry"]) for f in dist]
-    return (prep(country.buffer(0.01)),
-            STRtree(p_geoms), p_geoms, [f["properties"]["pcode"] for f in prov],
-            STRtree(d_geoms), d_geoms, [f["properties"]["pcode"] for f in dist])
+    subs = [f for path in sorted((BOUNDS / "subdistricts").glob("*.geojson"))
+            for f in json.loads(path.read_text(encoding="utf-8"))["features"]]
+    geoms = [shape(f["geometry"]) for f in subs]
+    return prep(country.buffer(0.01)), STRtree(geoms), geoms, [f["properties"]["pcode"] for f in subs]
 
 
 def locate(tree: STRtree, geoms: list, pt: Point) -> int:
@@ -209,7 +206,7 @@ def main() -> int:
     cutoff = now - timedelta(hours=HOURS)
     print(f"Source: {'FIRMS Area API' if key else 'FIRMS public CSV (no key)'}")
 
-    in_th, p_tree, p_geoms, p_codes, d_tree, d_geoms, d_codes = load_admin()
+    in_th, tree, geoms, codes = load_admin()
     status, rows = {}, []
     w, s, e, n = BBOX
     with ThreadPoolExecutor(len(SENSORS)) as pool:
@@ -243,18 +240,21 @@ def main() -> int:
             status[code] = {"ok": False, "count": 0, "error": str(ex)[:300]}
             print(f"  {code:5s} FAILED: {ex}", file=sys.stderr)
 
+    if not any(v["ok"] for v in status.values()):
+        print("No sensor could be downloaded; the existing data files were kept", file=sys.stderr)
+        return 1
+
     # admin + country tagging
     th_pts = []
     for r in rows:
         pt = Point(r["lon"], r["lat"])
         if in_th.contains(pt):
-            pi = locate(p_tree, p_geoms, pt)
-            di = locate(d_tree, d_geoms, pt)
-            r["p"] = p_codes[pi] if pi >= 0 else ""
-            r["d"] = d_codes[di] if di >= 0 else ""
-            r["th"] = 1 if r["p"] else 0
+            i = locate(tree, geoms, pt)
+            # THA.039.001.002 = province 039, district 001, subdistrict 002
+            r["sd"] = codes[i] if i >= 0 else ""
         else:
-            r["p"], r["d"], r["th"] = "", "", 0
+            r["sd"] = ""
+        r["p"], r["d"], r["th"] = r["sd"][:7], r["sd"][:11], 1 if r["sd"] else 0
         r["e"] = 0
         if r["th"]:
             th_pts.append((r["lat"], r["lon"]))
@@ -276,7 +276,7 @@ def main() -> int:
         r["lc"] = cache.get(f"{r['lat']:.4f},{r['lon']:.4f}", 0) if r["th"] else 0
 
     rows.sort(key=lambda r: r["t"])
-    fields = ["lat", "lon", "t", "s", "sub", "c", "frp", "dn", "b", "th", "p", "d", "lc", "e"]
+    fields = ["lat", "lon", "t", "s", "sub", "c", "frp", "dn", "b", "th", "p", "d", "sd", "lc", "e"]
     out = {"fields": fields, "rows": [[r[f] for f in fields] for r in rows]}
     DATA.mkdir(exist_ok=True)
     (DATA / "hotspots.json").write_text(json.dumps(out, separators=(",", ":"), ensure_ascii=False))
@@ -291,7 +291,7 @@ def main() -> int:
     }
     (DATA / "meta.json").write_text(json.dumps(meta, indent=1))
     print(f"Wrote {len(rows)} hotspots ({meta['thailand']} in Thailand, {n_events} fire events)")
-    return 0 if any(v.get("ok") for v in status.values()) else 1
+    return 0
 
 
 if __name__ == "__main__":

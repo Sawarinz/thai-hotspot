@@ -34,6 +34,7 @@
     <div class="top-actions">
       <button class="icon-btn" id="btnRefresh" data-i18n-title="refresh" title="รีเฟรช">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg>
+        <span id="refreshLabel" hidden></span>
       </button>
       <div class="lang" role="group" aria-label="Language">
         <button data-lang="th" class="active">TH</button><button data-lang="en">EN</button>
@@ -62,6 +63,20 @@
         </div>
 
         <div class="field">
+          <span class="lbl" data-i18n="area">พื้นที่</span>
+          <div class="area-grid">
+            <label><span data-i18n="region">ภาค</span><select id="selRegion"></select></label>
+            <label><span data-i18n="province">จังหวัด</span><select id="selProvince"></select></label>
+            <label><span data-i18n="district">อำเภอ</span><select id="selDistrict"></select></label>
+            <label><span data-i18n="subdistrict">ตำบล</span><select id="selSub"></select></label>
+          </div>
+          <label class="check small">
+            <input type="checkbox" id="chkNeighbors">
+            <span data-i18n="neighbors">แสดงจุดความร้อนประเทศเพื่อนบ้าน (ไม่นับในสถิติ)</span>
+          </label>
+        </div>
+
+        <div class="field">
           <label class="lbl" data-i18n="sensors">ดาวเทียม / เซนเซอร์</label>
           <div id="sensorList" class="checklist"></div>
         </div>
@@ -82,15 +97,6 @@
             <button data-v="D" data-i18n="day">กลางวัน</button>
             <button data-v="N" data-i18n="night">กลางคืน</button>
           </div>
-        </div>
-
-        <div class="field">
-          <label class="lbl" for="selProvince" data-i18n="area">พื้นที่</label>
-          <select id="selProvince"></select>
-          <label class="check small">
-            <input type="checkbox" id="chkNeighbors">
-            <span data-i18n="neighbors">แสดงจุดความร้อนประเทศเพื่อนบ้าน (ไม่นับในสถิติ)</span>
-          </label>
         </div>
 
         <div class="field">
@@ -140,8 +146,9 @@
           <h2 id="dashScope">ประเทศไทย</h2>
           <p class="sub" id="dashWindow"></p>
         </div>
-        <button class="btn ghost sm" id="btnCsv" data-i18n="downloadCsv">ดาวน์โหลด CSV</button>
+        <button class="btn ghost sm" id="btnCsv" data-i18n="downloadCsv" disabled aria-describedby="csvHint">ดาวน์โหลด CSV</button>
       </div>
+      <p class="csv-hint" id="csvHint"></p>
 
       <div class="kpis" id="kpis"></div>
 
@@ -159,6 +166,11 @@
       <div class="card">
         <div class="card-head"><h3 data-i18n="chartSensor">ตามเซนเซอร์</h3></div>
         <div id="chartSensor" class="bars"></div>
+      </div>
+
+      <div class="card" id="regionCard">
+        <div class="card-head"><h3 data-i18n="chartRegion">ตามภาค</h3><span class="hint" data-i18n="clickToZoom">คลิกเพื่อซูม</span></div>
+        <div id="chartRegion" class="bars clickable"></div>
       </div>
 
       <div class="card">
@@ -192,7 +204,10 @@
     <div class="hist-controls">
       <div class="ctl"><span class="lbl" data-i18n="hStep">ช่วงละ</span>
         <div class="seg" id="histStep"><button data-v="24" class="active" data-i18n="hDaily">รายวัน</button><button data-v="12" data-i18n="h12">12 ชั่วโมง</button></div></div>
-      <div class="ctl"><label class="lbl" for="histProvince" data-i18n="area">พื้นที่</label><select id="histProvince"></select></div>
+      <div class="ctl"><label class="lbl" for="histRegion" data-i18n="region">ภาค</label><select id="histRegion"></select></div>
+      <div class="ctl"><label class="lbl" for="histProvince" data-i18n="province">จังหวัด</label><select id="histProvince"></select></div>
+      <div class="ctl"><label class="lbl" for="histDistrict" data-i18n="district">อำเภอ</label><select id="histDistrict"></select></div>
+      <div class="ctl"><label class="lbl" for="histSub" data-i18n="subdistrict">ตำบล</label><select id="histSub"></select></div>
       <div class="ctl"><label class="lbl" for="histConf" data-i18n="confidence">ความเชื่อมั่น</label>
         <select id="histConf"><option value="all" data-i18n="all">ทั้งหมด</option><option value="nh" data-i18n="nomHigh">ปานกลาง+สูง</option><option value="h" data-i18n="high">สูง</option></select></div>
       <div class="ctl"><span class="lbl" data-i18n="sensors">ดาวเทียม / เซนเซอร์</span><div class="chips" id="histSensors"></div></div>
@@ -234,7 +249,8 @@
 
     <div class="card">
       <div class="card-head"><h3><span data-i18n="hEvTable">เหตุการณ์ไฟขนาดใหญ่ที่สุด</span> <span class="hint" id="histEvCount"></span></h3>
-        <span class="btns"><button class="btn ghost sm" id="histCsvEvents" data-i18n="hCsvEvents">CSV เหตุการณ์</button><button class="btn ghost sm" id="histCsvRows" data-i18n="hCsvRows">CSV จุดความร้อน</button></span></div>
+        <span class="btns"><button class="btn ghost sm" id="histCsvEvents" disabled aria-describedby="histCsvHint" data-i18n="hCsvEvents">CSV เหตุการณ์</button><button class="btn ghost sm" id="histCsvRows" disabled aria-describedby="histCsvHint" data-i18n="hCsvRows">CSV จุดความร้อน</button></span></div>
+      <p class="csv-hint" id="histCsvHint"></p>
       <div class="table-wrap"><table class="tbl" id="histEvents"></table></div>
       <p class="hist-note" data-i18n="hNote"></p>
     </div>

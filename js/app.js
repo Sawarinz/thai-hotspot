@@ -4,7 +4,11 @@ import {
   TH_BOUNDS, BASEMAPS, OVERLAYS, gibsUrl, SENSORS, SENSOR_ORDER,
   AGE_BREAKS, AGE_COLORS, CHORO_BREAKS, CHORO_COLORS, LANDCOVER,
 } from './config.js';
-import { renderDashboard, toCsv, saveCsv, showTip, hideTip } from './dashboard.js';
+import { renderDashboard, toCsv, saveCsv, areaFile, showTip, hideTip } from './dashboard.js';
+import {
+  PROVINCES, nameOf, levelOf, regionOfProvince, inArea, placeOf, getJSON,
+  loadAreas, loadDistricts, loadSubdistricts, featureOf, bboxOf, areaPicker,
+} from './area.js';
 import { initHistory, setHistoryData, refreshHistoryLang } from './history.js';
 
 const $ = (id) => document.getElementById(id);
@@ -16,7 +20,7 @@ const REFRESH_MS = 5 * 60 * 1000;
 const saved = JSON.parse(localStorage.getItem('hs-layers') || '{}');
 const state = {
   hours: 24, sensors: new Set(SENSOR_ORDER), conf: 'all', dn: 'all',
-  province: '', neighbors: false, colorBy: 'age',
+  area: '', neighbors: false, colorBy: 'age',
   basemap: saved.basemap || 'light',
   overlays: Object.fromEntries(OVERLAYS.map((o) => [o.id, saved.overlays?.[o.id] ?? o.on])),
   opacity: Object.fromEntries(OVERLAYS.filter((o) => o.opacity).map((o) => [o.id, saved.opacity?.[o.id] ?? o.opacity])),
@@ -26,9 +30,6 @@ const persist = () => localStorage.setItem('hs-layers', JSON.stringify({ basemap
 
 let ALL = [];          // all hotspot rows
 let META = null;       // meta.json
-let NAMES = {};        // pcode -> [en, th]
-let PROV = null;       // provinces geojson
-let DIST = null;       // districts geojson (lazy)
 let current = { map: [], stats: [] };
 let mapReady = false;
 
@@ -37,7 +38,7 @@ class HomeControl {
     const div = document.createElement('div');
     div.className = 'maplibregl-ctrl maplibregl-ctrl-group';
     div.innerHTML = '<button type="button" class="home-btn" title="Thailand"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg></button>';
-    div.querySelector('button').onclick = () => { selectProvince(''); map.fitBounds(TH_BOUNDS, { padding: 20 }); };
+    div.querySelector('button').onclick = () => selectArea('', true);
     return div;
   }
   onRemove() {}
@@ -78,6 +79,8 @@ function buildStyle() {
   BASEMAPS.filter((b) => b.ref).forEach((b) => { sources[`ref-${b.id}`] = { type: 'raster', tiles: b.ref, tileSize: 256, maxzoom: b.maxzoom || 19 }; });
   sources.provinces = { type: 'geojson', data: EMPTY, promoteId: 'pcode', attribution: 'Boundaries © OCHA COD-AB' };
   sources.districts = { type: 'geojson', data: EMPTY, promoteId: 'pcode' };
+  sources.subdistricts = { type: 'geojson', data: EMPTY, promoteId: 'pcode' }; // only the chosen province
+  sources.selected = { type: 'geojson', data: EMPTY };
   sources.ofm = { type: 'vector', url: 'https://tiles.openfreemap.org/planet', attribution: '<a href="https://openfreemap.org">OpenFreeMap</a> © OpenStreetMap' };
   sources.hotspots = { type: 'geojson', data: EMPTY, attribution: 'Hotspots: <a href="https://firms.modaps.eosdis.nasa.gov">NASA FIRMS</a>' };
 
@@ -85,20 +88,21 @@ function buildStyle() {
     { id: 'choropleth', type: 'fill', source: 'provinces', layout: { visibility: 'none' },
       paint: { 'fill-color': choroColor(), 'fill-opacity': state.opacity.choropleth, 'fill-outline-color': 'rgba(0,0,0,0)' } },
     { id: 'prov-hit', type: 'fill', source: 'provinces', paint: { 'fill-color': '#000', 'fill-opacity': 0 } },
+    { id: 'dist-hit', type: 'fill', source: 'districts', paint: { 'fill-color': '#000', 'fill-opacity': 0 } },
+    { id: 'sub-hit', type: 'fill', source: 'subdistricts', paint: { 'fill-color': '#000', 'fill-opacity': 0 } },
     { id: 'buildings', type: 'fill-extrusion', source: 'ofm', 'source-layer': 'building', minzoom: 13, layout: { visibility: 'none' },
       paint: { 'fill-extrusion-color': '#c9b8a6', 'fill-extrusion-opacity': 0.85,
         'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 4],
         'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0] } },
+    { id: 'subdistricts', type: 'line', source: 'subdistricts', minzoom: 7, layout: { visibility: 'none' },
+      paint: { 'line-color': '#7a7f87', 'line-width': ['interpolate', ['linear'], ['zoom'], 7, 0.3, 12, 1], 'line-opacity': 0.8 } },
     { id: 'districts', type: 'line', source: 'districts', minzoom: 6, layout: { visibility: 'none' },
       paint: { 'line-color': '#6b6f76', 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.4, 11, 1.2], 'line-dasharray': [3, 2] } },
     { id: 'provinces-casing', type: 'line', source: 'provinces', layout: { visibility: 'none' },
       paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 5, 1.6, 10, 3.2], 'line-opacity': 0.55 } },
     { id: 'provinces', type: 'line', source: 'provinces', layout: { visibility: 'none' },
       paint: { 'line-color': '#3a3f47', 'line-width': ['interpolate', ['linear'], ['zoom'], 5, 0.6, 10, 1.6] } },
-    { id: 'prov-selected', type: 'line', source: 'provinces', filter: ['==', ['get', 'pcode'], ''],
-      paint: { 'line-color': '#111827', 'line-width': 3 } },
-    { id: 'dist-selected', type: 'line', source: 'districts', filter: ['==', ['get', 'pcode'], ''],
-      paint: { 'line-color': '#111827', 'line-width': 2.2 } },
+    { id: 'selected', type: 'line', source: 'selected', paint: { 'line-color': '#111827', 'line-width': 2.6 } },
     ...BASEMAPS.filter((b) => b.ref).map((b) => ({ id: `ref-${b.id}`, type: 'raster', source: `ref-${b.id}`, layout: { visibility: 'none' } })),
     { id: 'heat', type: 'heatmap', source: 'hotspots', maxzoom: 12, layout: { visibility: 'none' },
       paint: {
@@ -141,27 +145,9 @@ function choroColor() {
 }
 
 // ---------------------------------------------------------------- data
-async function getJSON(url) {
-  const r = await fetch(url, { cache: 'no-cache' });
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return r.json();
-}
-
 async function loadStatic() {
-  [NAMES, PROV] = await Promise.all([
-    getJSON('data/boundaries/admin_names.json'),
-    getJSON('data/boundaries/provinces.geojson'),
-  ]);
-  PROV.features.forEach((f) => { f.properties.bbox = JSON.stringify(bboxOf(f.geometry)); });
-  fillProvinceSelect();
-}
-
-async function loadDistricts() {
-  if (DIST) return DIST;
-  DIST = await getJSON('data/boundaries/districts.geojson');
-  DIST.features.forEach((f) => { f.properties.bbox = JSON.stringify(bboxOf(f.geometry)); });
-  if (mapReady) map.getSource('districts').setData(DIST);
-  return DIST;
+  await loadAreas();
+  drawPicker(state.area);
 }
 
 async function loadHotspots() {
@@ -170,11 +156,16 @@ async function loadHotspots() {
     META = await getJSON('data/meta.json');
     const hs = await getJSON(`data/hotspots.json?v=${encodeURIComponent(META.updated)}`);
     const f = hs.fields;
-    ALL = hs.rows.map((row) => Object.fromEntries(f.map((k, i) => [k, row[i]])));
+    ALL = hs.rows.map((row) => {
+      const r = Object.fromEntries(f.map((k, i) => [k, row[i]]));
+      r.rg = regionOfProvince(r.p);
+      r.sd ??= ''; // data written by an older version of the script
+      return r;
+    });
     updateStatus();
     buildSensorList();
     apply();
-    setHistoryData({ all: ALL, meta: META, names: NAMES, prov: PROV });
+    setHistoryData({ all: ALL, meta: META });
   } catch (err) {
     console.error(err);
     $('statusText').textContent = `⚠ ${err.message}`;
@@ -184,24 +175,14 @@ async function loadHotspots() {
   }
 }
 
-function bboxOf(geom) {
-  let w = 180, s = 90, e = -180, n = -90;
-  const walk = (c) => {
-    if (typeof c[0] === 'number') { w = Math.min(w, c[0]); e = Math.max(e, c[0]); s = Math.min(s, c[1]); n = Math.max(n, c[1]); } else c.forEach(walk);
-  };
-  if (geom?.type === 'GeometryCollection') geom.geometries.forEach((g) => g.coordinates && walk(g.coordinates));
-  else if (geom?.coordinates) walk(geom.coordinates);
-  return [w, s, e, n];
-}
-
 // ---------------------------------------------------------------- filtering
 function apply() {
   const now = Date.now() / 1000;
   const minT = now - state.hours * 3600;
   const confOk = state.conf === 'all' ? () => true : state.conf === 'h' ? (c) => c === 'h' : (c) => c !== 'l';
   const base = ALL.filter((r) => r.t >= minT && state.sensors.has(r.s) && confOk(r.c) && (state.dn === 'all' || r.dn === state.dn));
-  const stats = base.filter((r) => r.th === 1 && (!state.province || r.p === state.province));
-  const mapRows = state.province ? stats : base.filter((r) => r.th === 1 || state.neighbors);
+  const stats = base.filter((r) => r.th === 1 && inArea(r, state.area));
+  const mapRows = state.area ? stats : base.filter((r) => r.th === 1 || state.neighbors);
   current = { map: mapRows, stats, base };
 
   if (mapReady) {
@@ -216,21 +197,20 @@ function apply() {
   }
   updateSensorCounts(base);
   renderDashboard(stats, {
-    hours: state.hours, province: state.province, names: NAMES, nowSec: now, meta: META,
+    hours: state.hours, area: state.area, nowSec: now, meta: META,
     sensors: [...state.sensors],
-    onProvince: (p) => selectProvince(p, true),
-    onDistrict: (d) => zoomToDistrict(d),
+    onArea: (code) => selectArea(code, true),
     onPoint: (r) => flyToPoint(r),
   });
   renderLegend();
 }
 
 function updateChoropleth() {
-  if (!PROV) return;
+  if (!PROVINCES) return;
   const counts = {};
   const now = Date.now() / 1000;
   for (const r of current.base || []) if (r.th === 1 && r.t >= now - state.hours * 3600) counts[r.p] = (counts[r.p] || 0) + 1;
-  for (const f of PROV.features) map.setFeatureState({ source: 'provinces', id: f.properties.pcode }, { n: counts[f.properties.pcode] || 0 });
+  for (const f of PROVINCES.features) map.setFeatureState({ source: 'provinces', id: f.properties.pcode }, { n: counts[f.properties.pcode] || 0 });
 }
 
 // ---------------------------------------------------------------- UI: filters
@@ -276,49 +256,51 @@ function updateSensorCounts(base) {
   const confOk = state.conf === 'all' ? () => true : state.conf === 'h' ? (c) => c === 'h' : (c) => c !== 'l';
   for (const r of ALL) {
     if (r.t < now - state.hours * 3600 || r.th !== 1 || !confOk(r.c) || (state.dn !== 'all' && r.dn !== state.dn)) continue;
-    if (state.province && r.p !== state.province) continue;
+    if (!inArea(r, state.area)) continue;
     counts[r.s] = (counts[r.s] || 0) + 1;
   }
   document.querySelectorAll('#sensorList .count').forEach((b) => { b.textContent = fmtNum(counts[b.dataset.s] || 0); });
   void base;
 }
 
-function fillProvinceSelect() {
-  const sel = $('selProvince');
-  const L = getLang() === 'th' ? 1 : 0;
-  const opts = PROV.features.map((f) => f.properties.pcode)
-    .sort((a, b) => NAMES[a][L].localeCompare(NAMES[b][L], getLang()));
-  sel.innerHTML = `<option value="">${t('allThailand')}</option>` +
-    opts.map((p) => `<option value="${p}">${esc(NAMES[p][L])}</option>`).join('');
-  sel.value = state.province;
-}
-$('selProvince').addEventListener('change', (e) => selectProvince(e.target.value, true));
+const drawPicker = areaPicker({ rg: 'selRegion', p: 'selProvince', d: 'selDistrict', sd: 'selSub' }, (code) => selectArea(code, true));
 $('chkNeighbors').addEventListener('change', (e) => { state.neighbors = e.target.checked; apply(); });
 
-function selectProvince(p, zoom = false) {
-  state.province = p;
-  $('selProvince').value = p;
-  $('chkNeighbors').disabled = !!p;
-  if (mapReady) {
-    map.setFilter('prov-selected', ['==', ['get', 'pcode'], p || '']);
-    map.setFilter('dist-selected', ['==', ['get', 'pcode'], '']);
-  }
-  if (p) loadDistricts().catch(console.error);
-  if (zoom && p) {
-    const f = PROV.features.find((x) => x.properties.pcode === p);
-    if (f) map.fitBounds(JSON.parse(f.properties.bbox), { padding: 40, maxZoom: 11 });
-  } else if (zoom) map.fitBounds(TH_BOUNDS, { padding: 20 });
+function selectArea(code, zoom = false) {
+  state.area = code;
+  drawPicker(code);
+  $('chkNeighbors').disabled = !!code;
+  showBoundaries();
+  outlineArea(code, zoom).catch(console.error);
   apply();
   closeMobilePanels();
 }
 
-async function zoomToDistrict(code) {
-  const d = await loadDistricts();
-  const f = d.features.find((x) => x.properties.pcode === code);
-  if (!f) return;
-  map.setFilter('dist-selected', ['==', ['get', 'pcode'], code]);
-  map.fitBounds(JSON.parse(f.properties.bbox), { padding: 50, maxZoom: 13 });
-  closeMobilePanels();
+async function outlineArea(code, zoom) {
+  const f = await featureOf(code);
+  if (state.area !== code) return; // another area was chosen while this one was loading
+  if (mapReady) map.getSource('selected').setData(f || EMPTY);
+  if (!zoom) return;
+  if (f) map.fitBounds(bboxOf(f.geometry), { padding: 40, maxZoom: 13 });
+  else map.fitBounds(TH_BOUNDS, { padding: 20 });
+}
+
+// district and subdistrict lines are loaded only when they are needed
+let districtsShown = false, subsShown = '';
+async function showBoundaries() {
+  if (!mapReady) return;
+  const deep = ['p', 'd', 'sd'].includes(levelOf(state.area));
+  const prov = deep ? state.area.slice(0, 7) : '';
+  try {
+    if (deep || state.overlays.districts) {
+      const districts = await loadDistricts();
+      if (!districtsShown) { districtsShown = true; map.getSource('districts').setData(districts); }
+    }
+    if (prov === subsShown) return;
+    subsShown = prov;
+    const subs = prov ? await loadSubdistricts(prov) : EMPTY;
+    if (subsShown === prov) map.getSource('subdistricts').setData(subs);
+  } catch (e) { subsShown = ''; console.error(e); }
 }
 
 $('btnReset').addEventListener('click', () => {
@@ -329,7 +311,7 @@ $('btnReset').addEventListener('click', () => {
   $('chkNeighbors').checked = false;
   document.querySelectorAll('#sensorList input').forEach((i) => { i.checked = true; });
   if (mapReady) map.setPaintProperty('hotspots', 'circle-color', ageColor());
-  selectProvince('', true);
+  selectArea('', true);
 });
 
 // ---------------------------------------------------------------- UI: layers
@@ -383,7 +365,8 @@ function syncLayers() {
   vis('provinces', state.overlays.provinces);
   vis('provinces-casing', state.overlays.provinces);
   vis('districts', state.overlays.districts);
-  if (state.overlays.districts) loadDistricts().catch(console.error);
+  vis('subdistricts', state.overlays.subdistricts);
+  showBoundaries();
   updateZoomHint();
   renderLegend();
 }
@@ -439,14 +422,13 @@ function renderLegend() {
 }
 
 // ---------------------------------------------------------------- popups & hover
-const nm = (code) => (NAMES[code] ? NAMES[code][getLang() === 'th' ? 1 : 0] : '');
 const confLabel = (c) => ({ l: t('low'), n: t('nominal'), h: t('high') }[c] || c);
 
 function popupHtml(p) {
   const s = SENSORS[p.s];
   const lc = LANDCOVER[p.lc] || LANDCOVER[0];
   const age = (Date.now() / 1000 - p.t) / 3600;
-  const place = p.th ? `${esc(nm(p.d))}${p.d ? ', ' : ''}${esc(nm(p.p))}` : t('outsideTh');
+  const place = p.th ? esc(placeOf(p)) : t('outsideTh');
   return `<div class="pop">
     <div class="pop-head"><i class="dot" style="background:${s.color}"></i><b>${s.label}${p.sub ? ` (${p.sub})` : ''}</b></div>
     <div class="pop-place">${place}</div>
@@ -480,27 +462,33 @@ function bindMapEvents() {
   map.on('mouseenter', 'hotspots', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'hotspots', () => { map.getCanvas().style.cursor = ''; });
 
-  // province hover/click (only when a province layer is visible)
-  const provActive = () => state.overlays.choropleth || state.overlays.provinces;
+  // hover and click work on the next level down: provinces, then districts of the
+  // chosen province, then subdistricts of the chosen district
+  const areaLayers = () => state.overlays.choropleth || state.overlays.provinces;
+  const areaAt = (point) => {
+    if (!areaLayers() || map.queryRenderedFeatures(point, { layers: ['hotspots'] }).length) return '';
+    const level = levelOf(state.area);
+    const tryLayer = (id, within) => map.queryRenderedFeatures(point, { layers: [id] })
+      .map((f) => f.properties.pcode).find((c) => c.startsWith(within)) || '';
+    return ((level === 'd' || level === 'sd') && tryLayer('sub-hit', state.area.slice(0, 11)))
+      || (level && level !== 'rg' && tryLayer('dist-hit', state.area.slice(0, 7)))
+      || tryLayer('prov-hit', '');
+  };
+  const countIn = (code) => (current.base || []).reduce((n, r) => n + (r.th === 1 && inArea(r, code)), 0);
   map.on('mousemove', 'prov-hit', (e) => {
-    if (!provActive() || map.queryRenderedFeatures(e.point, { layers: ['hotspots'] }).length) { hideTip(); return; }
-    const code = e.features[0].properties.pcode;
-    const n = map.getFeatureState({ source: 'provinces', id: code }).n || 0;
-    showTip(`<div class="tt-title">${esc(nm(code))}</div><div class="tt-row">${t('kTotal')}<b>${fmtNum(n)}</b></div>`, e.originalEvent);
+    const code = areaAt(e.point);
+    if (!code) { hideTip(); return; }
+    showTip(`<div class="tt-title">${esc(nameOf(code))}</div><div class="tt-row">${t('kTotal')}<b>${fmtNum(countIn(code))}</b></div>`, e.originalEvent);
   });
   map.on('mouseleave', 'prov-hit', hideTip);
   map.on('click', (e) => {
-    if (!provActive()) return;
-    if (map.queryRenderedFeatures(e.point, { layers: ['hotspots'] }).length) return;
-    const f = map.queryRenderedFeatures(e.point, { layers: ['prov-hit'] })[0];
-    if (!f) return;
-    const code = f.properties.pcode;
-    const n = map.getFeatureState({ source: 'provinces', id: code }).n || 0;
+    const code = areaAt(e.point);
+    if (!code) return;
     hideTip();
-    popup.setLngLat(e.lngLat).setHTML(`<div class="pop"><div class="pop-head"><b>${esc(nm(code))}</b></div>
-      <div class="pop-place">${fmtNum(n)} ${t('hotspots')} · ${state.hours <= 24 ? t('last24') : t('last72')}</div>
+    popup.setLngLat(e.lngLat).setHTML(`<div class="pop"><div class="pop-head"><b>${esc(nameOf(code))}</b></div>
+      <div class="pop-place">${fmtNum(countIn(code))} ${t('hotspots')} · ${state.hours <= 24 ? t('last24') : t('last72')}</div>
       <button class="btn sm full" data-zoom="${code}">${t('zoomTo')}</button></div>`).addTo(map);
-    popup.getElement().querySelector('[data-zoom]').onclick = () => { popup.remove(); selectProvince(code, true); };
+    popup.getElement().querySelector('[data-zoom]').onclick = () => { popup.remove(); selectArea(code, true); };
   });
   map.on('zoomend', updateZoomHint);
 }
@@ -524,11 +512,40 @@ async function checkForUpdate() {
   updateStatus();
 }
 
-$('btnRefresh').addEventListener('click', () => loadHotspots());
+// On your own computer the button downloads new data from NASA through
+// scripts/dev_server.py. On the public site it only reloads the published data.
+const IS_LOCAL = ['127.0.0.1', 'localhost'].includes(location.hostname);
+let updating = false;
+function drawRefresh() {
+  if (!IS_LOCAL) return;
+  $('btnRefresh').classList.add('wide');
+  $('btnRefresh').classList.toggle('busy', updating);
+  $('btnRefresh').disabled = updating;
+  $('refreshLabel').hidden = false;
+  $('refreshLabel').textContent = t(updating ? 'updating' : 'updateData');
+}
+async function updateData() {
+  updating = true;
+  drawRefresh();
+  let error = '';
+  try {
+    const r = await fetch('api/update', { method: 'POST' });
+    // 404, 405 or 501: another local server without this feature, so only reload
+    if (!r.ok && ![404, 405, 501].includes(r.status)) error = (await r.json()).error;
+  } catch (e) { error = e.message; }
+  updating = false;
+  drawRefresh();
+  if (error) {
+    $('statusText').textContent = `⚠ ${t('updateFailed')}: ${error}`;
+    $('status').classList.add('error');
+  } else await loadHotspots();
+}
+$('btnRefresh').addEventListener('click', () => (IS_LOCAL ? updateData() : loadHotspots()));
 document.querySelectorAll('.lang button').forEach((b) => b.addEventListener('click', () => {
   setLang(b.dataset.lang);
+  drawRefresh();
   buildLayerUI();
-  if (PROV) fillProvinceSelect();
+  if (PROVINCES) drawPicker(state.area);
   if (META) { buildSensorList(); updateStatus(); }
   apply();
   refreshHistoryLang();
@@ -556,7 +573,7 @@ function closeMobilePanels() {
 }
 
 $('btnCsv').addEventListener('click', () => {
-  saveCsv(toCsv(current.stats, NAMES), `hotspots_${state.province || 'TH'}_${state.hours}h_${new Date().toISOString().slice(0, 10)}.csv`);
+  saveCsv(toCsv(current.stats), `hotspots_${areaFile(state.area)}_${state.hours}h_${new Date().toISOString().slice(0, 10)}.csv`);
 });
 
 // redraw the time chart when the dashboard width changes
@@ -565,6 +582,7 @@ new ResizeObserver(() => { clearTimeout(rT); rT = setTimeout(() => { if (ALL.len
 
 // ---------------------------------------------------------------- boot
 setLang(getLang());
+drawRefresh();
 buildLayerUI();
 initHistory();
 // load data in parallel with the map; the dashboard renders as soon as data arrives
@@ -572,8 +590,9 @@ const dataReady = loadStatic().then(loadHotspots).catch((e) => { console.error(e
 
 map.once('style.load', async () => {
   await dataReady;
-  if (PROV) map.getSource('provinces').setData(PROV);
+  if (PROVINCES) map.getSource('provinces').setData(PROVINCES);
   mapReady = true;
+  outlineArea(state.area, false).catch(console.error);
   bindMapEvents();
   syncLayers();
   apply();

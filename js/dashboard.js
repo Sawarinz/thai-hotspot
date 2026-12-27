@@ -1,5 +1,6 @@
 // Dashboard: KPI tiles, time chart, bar lists, top table. Plain SVG/HTML, no chart library.
 import { t, getLang, fmtNum, fmtTime } from './i18n.js';
+import { NAMES, nameOf, fullNameOf, childLevel } from './area.js';
 import { SENSORS, SENSOR_ORDER, LANDCOVER, FOREST_CLASS } from './config.js';
 
 const $ = (id) => document.getElementById(id);
@@ -18,15 +19,25 @@ export function showTip(html, ev) {
 }
 export const hideTip = () => { tip.hidden = true; };
 
-const nameOf = (names, code) => {
-  const n = names[code];
-  return n ? (getLang() === 'th' ? n[1] : n[0]) : code || '-';
+// texts for each level an area is broken down by
+const LEVEL = {
+  p: { kpi: 'kProv', chart: 'chartProvince', column: 'province' },
+  d: { kpi: 'kDist', chart: 'chartDistrict', column: 'district' },
+  sd: { kpi: 'kSub', chart: 'chartSub', column: 'subdistrict' },
 };
+export const rankTitle = (area) => t(LEVEL[childLevel(area)].chart);
+/** Downloads need a chosen area: enable the buttons and explain why they are off. */
+export function csvState(buttons, hint, area) {
+  buttons.forEach((b) => { b.disabled = !area; });
+  hint.textContent = area ? `${t('csvFor')} ${fullNameOf(area)}` : t('csvHint');
+}
+/** Area part of a file name, e.g. THA.039.001_Mueang-Chiang-Mai */
+export const areaFile = (area) => `${area}_${(NAMES[area]?.[0] || '').replace(/[^\w]+/g, '-')}`;
 
 function kpis(rows, ctx) {
   const forest = rows.filter((r) => r.lc === FOREST_CLASS).length;
   const high = rows.filter((r) => r.c === 'h').length;
-  const areaKey = ctx.province ? 'd' : 'p';
+  const areaKey = childLevel(ctx.area);
   const areas = new Set(rows.map((r) => r[areaKey]).filter(Boolean)).size;
   const maxFrp = rows.reduce((m, r) => Math.max(m, r.frp), 0);
   const pct = (n) => (rows.length ? `${Math.round((n / rows.length) * 100)}%` : '–');
@@ -34,7 +45,7 @@ function kpis(rows, ctx) {
     { k: 'kTotal', v: fmtNum(rows.length), s: t('hotspots'), hero: true },
     { k: 'kForest', v: fmtNum(forest), s: `${pct(forest)} ${t('share')}` },
     { k: 'kHigh', v: fmtNum(high), s: `${pct(high)} ${t('share')}` },
-    { k: ctx.province ? 'kDist' : 'kProv', v: fmtNum(areas), s: `${t('kFrp')} ${maxFrp ? fmtNum(Math.round(maxFrp)) : '–'} MW` },
+    { k: LEVEL[areaKey].kpi, v: fmtNum(areas), s: `${t('kFrp')} ${maxFrp ? fmtNum(Math.round(maxFrp)) : '–'} MW` },
   ];
   $('kpis').innerHTML = tiles.map((x) => `
     <div class="kpi${x.hero ? ' hero' : ''}">
@@ -166,7 +177,8 @@ export function countBy(rows, key) {
 
 export function renderDashboard(rows, ctx) {
   const L = getLang();
-  $('dashScope').textContent = ctx.province ? nameOf(ctx.names, ctx.province) : t('thailand');
+  $('dashScope').textContent = ctx.area ? nameOf(ctx.area) : t('thailand');
+  csvState([$('btnCsv')], $('csvHint'), ctx.area);
   $('dashWindow').textContent = `${ctx.hours <= 24 ? t('last24') : t('last72')} · ${t('dateLocal')}`;
   kpis(rows, ctx);
   timeChart(rows, ctx);
@@ -187,18 +199,23 @@ export function renderDashboard(rows, ctx) {
   });
   barList($('chartSensor'), sItems, rows.length);
 
-  const areaKey = ctx.province ? 'd' : 'p';
-  $('rankTitle').textContent = ctx.province ? t('chartDistrict') : t('chartProvince');
+  $('regionCard').hidden = !!ctx.area;
+  if (!ctx.area) {
+    const items = [...countBy(rows, 'rg').entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ key: k, value: v, label: nameOf(k) }));
+    barList($('chartRegion'), items, rows.length, { onClick: ctx.onArea });
+  }
+  const areaKey = childLevel(ctx.area);
+  $('rankTitle').textContent = rankTitle(ctx.area);
   const ac = countBy(rows.filter((r) => r[areaKey]), areaKey);
   const aItems = [...ac.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10)
-    .map(([k, v]) => ({ key: k, value: v, label: nameOf(ctx.names, k) }));
-  barList($('chartProvince'), aItems, rows.length, { onClick: ctx.province ? ctx.onDistrict : ctx.onProvince });
+    .map(([k, v]) => ({ key: k, value: v, label: nameOf(k) }));
+  barList($('chartProvince'), aItems, rows.length, { onClick: ctx.onArea });
 
   const top = [...rows].sort((a, b) => b.frp - a.frp).slice(0, 10);
   const tbl = $('topTable');
-  tbl.innerHTML = top.length ? `<thead><tr><th>#</th><th>${t('time')}</th><th>${ctx.province ? t('district') : t('province')}</th><th class="num">FRP</th><th>${t('sensor')}</th></tr></thead>
+  tbl.innerHTML = top.length ? `<thead><tr><th>#</th><th>${t('time')}</th><th>${t(LEVEL[areaKey].column)}</th><th class="num">FRP</th><th>${t('sensor')}</th></tr></thead>
     <tbody>${top.map((r, i) => `<tr tabindex="0" data-i="${i}"><td>${i + 1}</td><td>${esc(fmtTime(r.t))}</td>
-      <td>${esc(nameOf(ctx.names, ctx.province ? r.d : r.p))}</td><td class="num">${fmtNum(Math.round(r.frp * 10) / 10)}</td>
+      <td>${esc(nameOf(r[areaKey]))}</td><td class="num">${fmtNum(Math.round(r.frp * 10) / 10)}</td>
       <td><i class="sw" style="background:${SENSORS[r.s].color}"></i>${SENSORS[r.s].short}</td></tr>`).join('')}</tbody>`
     : `<tbody><tr><td class="empty">${t('noData')}</td></tr></tbody>`;
   tbl.querySelectorAll('tbody tr[data-i]').forEach((tr) => {
@@ -236,14 +253,14 @@ export function saveCsv(text, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
-export function toCsv(rows, names) {
-  const head = ['latitude', 'longitude', 'datetime_utc', 'datetime_th', 'sensor', 'satellite', 'confidence', 'frp_mw', 'daynight', 'brightness_k', 'province_code', 'province', 'district_code', 'district', 'landcover'];
+export function toCsv(rows) {
+  const head = ['latitude', 'longitude', 'datetime_utc', 'datetime_th', 'sensor', 'satellite', 'confidence', 'frp_mw', 'daynight', 'brightness_k', 'region', 'province_code', 'province', 'district_code', 'district', 'subdistrict_code', 'subdistrict', 'landcover'];
   const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const lines = rows.map((r) => {
     const d = new Date(r.t * 1000);
     const local = new Date((r.t + 7 * 3600) * 1000).toISOString().slice(0, 16).replace('T', ' ');
     return [r.lat, r.lon, d.toISOString().slice(0, 16).replace('T', ' '), local, SENSORS[r.s].label, r.sub, r.c, r.frp, r.dn, r.b,
-      r.p, names[r.p]?.[1] || '', r.d, names[r.d]?.[1] || '', (LANDCOVER[r.lc] || LANDCOVER[0]).en].map(q).join(',');
+      NAMES[r.rg]?.[1], r.p, NAMES[r.p]?.[1], r.d, NAMES[r.d]?.[1], r.sd, NAMES[r.sd]?.[1], (LANDCOVER[r.lc] || LANDCOVER[0]).en].map(q).join(',');
   });
   return '\ufeff' + [head.join(','), ...lines].join('\n');
 }

@@ -4,7 +4,8 @@
 // It has its own controls, so it does not depend on the live map's filters.
 import { t, getLang, fmtNum, fmtTime } from './i18n.js';
 import { TH_BOUNDS, BASEMAPS, SENSORS, SENSOR_ORDER, LANDCOVER, FOREST_CLASS, CHORO_BREAKS, CHORO_COLORS } from './config.js';
-import { showTip, hideTip, barList, countBy, roundTopRect, toCsv, saveCsv } from './dashboard.js';
+import { showTip, hideTip, barList, countBy, roundTopRect, toCsv, saveCsv, rankTitle, csvState, areaFile } from './dashboard.js';
+import { NAMES, PROVINCES, nameOf, childLevel, inArea, placeOf, featureOf, bboxOf, areaPicker } from './area.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -31,10 +32,10 @@ const EVENT_SERIES = [
 ];
 
 const st = {
-  step: 24, mode: 'points', frame: -1, province: '', conf: 'all',
+  step: 24, mode: 'points', frame: -1, area: '', conf: 'all',
   sensors: new Set(SENSOR_ORDER), basemap: 'light', timer: null, loop: 0,
 };
-let D = null;              // { all, meta, names, prov }
+let D = null;              // { all, meta }
 let frames = [];           // [{t0, t1, partial, rows}]
 let rows = [];             // filtered rows inside the 7 days
 let events = [];           // aggregated fire events
@@ -42,7 +43,7 @@ let map = null, mapReady = false, popup = null;
 
 const dayIndex = (sec) => Math.floor((sec + TZ) / DAY);          // Thai calendar day number
 const dayStart = (idx) => idx * DAY - TZ;
-const nm = (code) => (D.names[code] ? D.names[code][getLang() === 'th' ? 1 : 0] : '-');
+const nm = (code) => nameOf(code) || '-';
 const fmtDay = (sec, weekday = false) => new Intl.DateTimeFormat(getLang() === 'th' ? 'th-TH' : 'en-GB',
   { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', ...(weekday ? { weekday: 'short' } : {}) }).format(new Date(sec * 1000));
 const updatedSec = () => Date.parse(D.meta.updated) / 1000;
@@ -62,18 +63,20 @@ export function setHistoryData(data) {
   D = data;
   // data written by an older version of the script has no event ids or 7-day window
   $('histOld').hidden = D.meta.hours >= 168;
-  fillProvinces();
+  drawPicker(st.area);
   compute();
   render();
 }
 
 export function refreshHistoryLang() {
   if (!D) return;
-  fillProvinces();
+  drawPicker(st.area);
   popup?.remove();
   playIcon();
   render();
 }
+
+const tambon = (sd) => ({ sd, d: sd.slice(0, 11), p: sd.slice(0, 7) });
 
 function compute() {
   const end = updatedSec();
@@ -85,8 +88,7 @@ function compute() {
   if (st.frame >= frames.length) st.frame = frames.length - 1;
 
   const confOk = { all: () => true, nh: (c) => c !== 'l', h: (c) => c === 'h' }[st.conf];
-  rows = D.all.filter((r) => r.th === 1 && r.t >= start && r.t <= end && st.sensors.has(r.s) && confOk(r.c)
-    && (!st.province || r.p === st.province));
+  rows = D.all.filter((r) => r.th === 1 && r.t >= start && r.t <= end && st.sensors.has(r.s) && confOk(r.c) && inArea(r, st.area));
   rows.forEach((r) => frames[Math.floor((r.t - start) / stepS)].rows.push(r));
 
   // a fire can start before the first frame: use its true first detection to tell new from continuing
@@ -105,7 +107,7 @@ function compute() {
       days, industry: lc === BUILT_CLASS && days >= INDUSTRY_DAYS,
       frames: new Set(ts.map((x) => Math.floor((x - start) / stepS))),
       lat: avg('lat'), lon: avg('lon'), frp: Math.max(...m.map((r) => r.frp)),
-      p: most('p'), d: most('d'), lc, active: end - last <= DAY,
+      ...tambon(most('sd')), lc, active: end - last <= DAY,
     };
   }).sort((a, b) => b.n - a.n || b.frp - a.frp);
 }
@@ -119,6 +121,7 @@ function render() {
   if (!D || !frames.length) return;
   $('histRange').textContent = `${fmtDay(frames[0].t0)} – ${fmtDay(frames[frames.length - 1].t0)} · ${t('dateLocal')}`;
   renderSensors();
+  csvState([$('histCsvEvents'), $('histCsvRows')], $('histCsvHint'), st.area);
   renderKpis();
   renderCharts();
   renderFrame();
@@ -208,7 +211,7 @@ function renderKpis() {
     { k: 'hKTotal', v: fmtNum(rows.length), s: `${pct(rows.filter((r) => r.lc === FOREST_CLASS).length, rows.length)} ${t('kForest').toLowerCase()}`, hero: true },
     { k: 'hKEvents', v: fmtNum(events.length), s: `${fmtNum(events.filter((e) => e.active).length)} ${t('hActive24')}` },
     { k: 'hKPeak', v: peak ? fmtDay(dayStart(peak[0])) : '–', s: peak ? `${fmtNum(peak[1])} ${t('hotspots')}` : '' },
-    { k: 'hKLongest', v: longest ? `${longest.days} ${t(longest.days === 1 ? 'hDay' : 'hDays')}` : '–', s: longest ? `${nm(longest.d)}, ${nm(longest.p)}` : '' },
+    { k: 'hKLongest', v: longest ? `${longest.days} ${t(longest.days === 1 ? 'hDay' : 'hDays')}` : '–', s: longest ? placeOf(longest) : '' },
   ];
   $('histKpis').innerHTML = tiles.map((x) => `<div class="kpi${x.hero ? ' hero' : ''}"><div class="kpi-label">${t(x.k)}</div>
     <div class="kpi-value">${esc(x.v)}</div><div class="kpi-sub" title="${esc(x.s)}">${esc(x.s)}</div></div>`).join('');
@@ -238,11 +241,11 @@ function renderSelection() {
       <div><dt>${t('kHigh')}</dt><dd>${fmtNum(high)}</dd></div>
       <div><dt>${t('kFrp')}</dt><dd>${s.length ? `${fmtNum(Math.round(frp))} MW` : '–'}</dd></div>
     </dl>`;
-  const key = st.province ? 'd' : 'p';
-  $('histRankTitle').textContent = t(st.province ? 'chartDistrict' : 'chartProvince');
+  const key = childLevel(st.area);
+  $('histRankTitle').textContent = rankTitle(st.area);
   const items = [...countBy(s.filter((r) => r[key]), key).entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)
     .map(([k, v]) => ({ key: k, value: v, label: nm(k) }));
-  barList($('histRank'), items, s.length, { onClick: st.province ? null : selectProvince });
+  barList($('histRank'), items, s.length, { onClick: selectArea });
 }
 
 function renderCharts() {
@@ -257,9 +260,9 @@ function renderCharts() {
 }
 
 function renderMatrix() {
-  const key = st.province ? 'd' : 'p';
+  const key = childLevel(st.area);
   const top = [...countBy(rows.filter((r) => r[key]), key).entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
-  $('histMatrixTitle').textContent = t(st.province ? 'hMatrixDist' : 'hMatrixProv');
+  $('histMatrixTitle').textContent = t({ p: 'hMatrixProv', d: 'hMatrixDist', sd: 'hMatrixSub' }[key]);
   const el = $('histMatrix');
   if (!top.length) { el.innerHTML = `<p class="empty">${t('noData')}</p>`; return; }
   const step = (n) => CHORO_BREAKS.filter((b) => n >= b).length - 1;
@@ -273,7 +276,7 @@ function renderMatrix() {
     : `<tr><th></th>${frames.filter((_, i) => i % 2 === 0).map((f, j) => `<th colspan="${frames[j * 2 + 1] ? 2 : 1}">${esc(fmtDay(f.t0))}</th>`).join('')}<th class="num">${t('hSum')}</th></tr>
        <tr class="half"><th></th>${frames.map((f, i) => `<th data-i="${i}" title="${halfLabel(f)}">${halfLabel(f).slice(0, 2)}:00</th>`).join('')}<th></th></tr>`;
   el.innerHTML = `<table class="matrix${st.step === 12 ? ' dense' : ''}"><thead>${heads}</thead><tbody>${top.map(([code, total]) =>
-    `<tr><th scope="row">${st.province ? esc(nm(code)) : `<button class="link" data-p="${code}">${esc(nm(code))}</button>`}</th>
+    `<tr><th scope="row">${code === st.area ? esc(nm(code)) : `<button class="link" data-p="${code}">${esc(nm(code))}</button>`}</th>
      ${frames.map((f, i) => cell(code, f, i)).join('')}<td class="num">${fmtNum(total)}</td></tr>`).join('')}</tbody></table>`;
 }
 
@@ -339,7 +342,7 @@ function renderEvents() {
   if (!list.length) { tbl.innerHTML = `<tbody><tr><td class="empty">${t('noData')}</td></tr></tbody>`; return; }
   tbl.innerHTML = `<thead><tr><th>#</th><th>${t('hPlace')}</th><th>${t('hActivity')}</th><th>${t('hFirst')}</th><th>${t('hLast')}</th>
       <th class="num">${t('hDetections')}</th><th class="num">${t('hMaxFrp')}</th><th>${t('landuse')}</th><th>${t('hStatus')}</th></tr></thead>
-    <tbody>${list.slice(0, 10).map((e, i) => `<tr tabindex="0" data-id="${e.id}"><td>${i + 1}</td><td>${esc(nm(e.d))}, ${esc(nm(e.p))}</td>
+    <tbody>${list.slice(0, 10).map((e, i) => `<tr tabindex="0" data-id="${e.id}"><td>${i + 1}</td><td>${esc(placeOf(e))}</td>
       <td><span class="strip" title="${e.days} ${t(e.days === 1 ? 'hDay' : 'hDays')}">${frames.map((_, k) => `<i class="${e.frames.has(k) ? 'on' : ''}"></i>`).join('')}</span></td>
       <td>${esc(fmtTime(e.first))}</td><td>${esc(fmtTime(e.last))}</td><td class="num">${fmtNum(e.n)}</td><td class="num">${fmtNum(Math.round(e.frp * 10) / 10)}</td>
       <td><i class="sw" style="background:${(LANDCOVER[e.lc] || LANDCOVER[0]).color}"></i>${esc((LANDCOVER[e.lc] || LANDCOVER[0])[getLang()])}</td>
@@ -351,7 +354,8 @@ function initMap() {
   if (map) return;
   const bms = BASEMAPS.filter((b) => ['light', 'satellite'].includes(b.id));
   const sources = {
-    prov: { type: 'geojson', data: D?.prov || EMPTY, attribution: 'Boundaries © OCHA COD-AB' },
+    prov: { type: 'geojson', data: PROVINCES || EMPTY, attribution: 'Boundaries © OCHA COD-AB' },
+    selected: { type: 'geojson', data: EMPTY },
     ghost: { type: 'geojson', data: EMPTY },
     pts: { type: 'geojson', data: EMPTY, attribution: 'Hotspots: <a href="https://firms.modaps.eosdis.nasa.gov">NASA FIRMS</a>' },
     cells: { type: 'geojson', data: EMPTY },
@@ -369,7 +373,7 @@ function initMap() {
     { id: 'cells', type: 'fill', source: 'cells', paint: { 'fill-color': days, 'fill-opacity': 0.85, 'fill-outline-color': '#ffffff' } },
     { id: 'prov-casing', type: 'line', source: 'prov', paint: { 'line-color': '#fff', 'line-width': 1.8, 'line-opacity': 0.5 } },
     { id: 'prov', type: 'line', source: 'prov', paint: { 'line-color': '#59606b', 'line-width': 0.7 } },
-    { id: 'prov-sel', type: 'line', source: 'prov', filter: ['==', ['get', 'pcode'], ''], paint: { 'line-color': '#111827', 'line-width': 2.5 } },
+    { id: 'selected', type: 'line', source: 'selected', paint: { 'line-color': '#111827', 'line-width': 2.5 } },
     ...bms.map((b) => ({ id: `ref-${b.id}`, type: 'raster', source: `ref-${b.id}`, layout: vis(b.id === st.basemap) })),
     { id: 'ghost', type: 'circle', source: 'ghost', paint: { 'circle-radius': radius(0.6), 'circle-color': '#7b828d', 'circle-opacity': 0.4 } },
     { id: 'pts', type: 'circle', source: 'pts', paint: { 'circle-radius': radius(1), 'circle-color': ['get', 'col'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 0.7 } },
@@ -392,7 +396,7 @@ function initMap() {
   map.addControl(new maplibregl.FullscreenControl(), 'top-right');
   map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
   popup = new maplibregl.Popup({ maxWidth: '300px', offset: 8 });
-  map.once('style.load', () => { mapReady = true; bindMap(); selectOutline(); drawMap(); fitSelection(); });
+  map.once('style.load', () => { mapReady = true; bindMap(); drawMap(); showArea().catch(console.error); });
   map.once('load', () => document.querySelector('#histMap .maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'));
 }
 
@@ -417,13 +421,13 @@ function drawMap() {
     const s = drawnCell = cellSize(), grid = new Map();
     for (const r of upTo) {
       const k = `${Math.floor(r.lon / s)},${Math.floor(r.lat / s)}`;
-      if (!grid.has(k)) grid.set(k, { n: 0, d: new Set(), dist: r.d, p: r.p });
+      if (!grid.has(k)) grid.set(k, { n: 0, d: new Set(), sd: r.sd });
       const g = grid.get(k); g.n++; g.d.add(dayIndex(r.t));
     }
     cells = [...grid.entries()].map(([k, g]) => {
       const [x, y] = k.split(',').map((v) => v * s);
       return { type: 'Feature', geometry: { type: 'Polygon', coordinates: [[[x, y], [x + s, y], [x + s, y + s], [x, y + s], [x, y]]] },
-        properties: { days: g.d.size, n: g.n, d: g.dist, p: g.p } };
+        properties: { days: g.d.size, n: g.n, sd: g.sd } };
     });
   }
   set('cells', cells);
@@ -434,7 +438,7 @@ function drawMap() {
 function eventHtml(e) {
   const lc = LANDCOVER[e.lc] || LANDCOVER[0];
   return `<div class="pop"><div class="pop-head"><i class="dot" style="background:${dayColor(e.days)}"></i><b>${t('hEvent')}</b> ${statusTag(e)}</div>
-    <div class="pop-place">${esc(nm(e.d))}, ${esc(nm(e.p))}</div>
+    <div class="pop-place">${esc(placeOf(e))}</div>
     <span class="strip wide">${frames.map((_, k) => `<i class="${e.frames.has(k) ? 'on' : ''}"></i>`).join('')}</span>
     <table><tr><th>${t('hFirst')}</th><td>${esc(fmtTime(e.first))}</td></tr><tr><th>${t('hLast')}</th><td>${esc(fmtTime(e.last))}</td></tr>
     <tr><th>${t('hSeenOn')}</th><td>${e.days} ${t(e.days === 1 ? 'hDay' : 'hDays')}</td></tr>
@@ -450,13 +454,13 @@ function bindMap() {
   map.on('click', 'pts', (ev) => {
     const r = ev.features[0].properties;
     popup.setLngLat(ev.features[0].geometry.coordinates).setHTML(`<div class="pop"><div class="pop-head"><i class="dot" style="background:${SENSORS[r.s].color}"></i><b>${SENSORS[r.s].label}</b></div>
-      <div class="pop-place">${esc(nm(r.d))}, ${esc(nm(r.p))}</div><table><tr><th>${t('time')}</th><td>${esc(fmtTime(r.t))}</td></tr>
+      <div class="pop-place">${esc(placeOf(r))}</div><table><tr><th>${t('time')}</th><td>${esc(fmtTime(r.t))}</td></tr>
       <tr><th>${t('frp')}</th><td>${fmtNum(r.frp)}</td></tr><tr><th>${t('landuse')}</th><td>${esc((LANDCOVER[r.lc] || LANDCOVER[0])[getLang()])}</td></tr></table></div>`).addTo(map);
   });
   map.on('click', 'cells', (ev) => {
     const c = ev.features[0].properties;
     popup.setLngLat(ev.lngLat).setHTML(`<div class="pop"><div class="pop-head"><i class="dot" style="background:${dayColor(c.days)}"></i><b>${c.days} ${t(c.days === 1 ? 'hDay' : 'hDays')}</b></div>
-      <div class="pop-place">${t('hNear')} ${esc(nm(c.d))}, ${esc(nm(c.p))}</div>${fmtNum(c.n)} ${t('hotspots')}</div>`).addTo(map);
+      <div class="pop-place">${t('hNear')} ${esc(placeOf(tambon(c.sd)))}</div>${fmtNum(c.n)} ${t('hotspots')}</div>`).addTo(map);
   });
   ['events', 'pts', 'cells'].forEach((id) => {
     map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
@@ -482,30 +486,23 @@ function renderLegend() {
     ${st.mode === 'freq' && st.frame >= 0 ? `<div class="lg-note">${t('hCumulative')}</div>` : ''}`;
 }
 
-const selectOutline = () => { if (mapReady) map.setFilter('prov-sel', ['==', ['get', 'pcode'], st.province]); };
-function fitSelection() {
-  if (!mapReady) return;
-  const f = st.province && D.prov.features.find((x) => x.properties.pcode === st.province);
-  const b = f ? JSON.parse(f.properties.bbox) : TH_BOUNDS.flat();
-  map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: f ? 30 : 16, maxZoom: 11 });
+async function showArea() {
+  const code = st.area, f = await featureOf(code);
+  if (!mapReady || st.area !== code) return;
+  map.getSource('selected').setData(f || EMPTY);
+  map.fitBounds(f ? bboxOf(f.geometry) : TH_BOUNDS, { padding: f ? 30 : 16, maxZoom: 12 });
 }
 
-function selectProvince(code) {
-  st.province = code;
-  $('histProvince').value = code;
+function selectArea(code) {
+  st.area = code;
+  drawPicker(code);
   popup?.remove();
   recompute();
-  selectOutline();
-  fitSelection();
+  showArea().catch(console.error);
 }
 
 // ---------------------------------------------------------------- controls
-function fillProvinces() {
-  const L = getLang();
-  const opts = D.prov.features.map((f) => f.properties.pcode).sort((a, b) => nm(a).localeCompare(nm(b), L));
-  $('histProvince').innerHTML = `<option value="">${t('allThailand')}</option>${opts.map((p) => `<option value="${p}">${esc(nm(p))}</option>`).join('')}`;
-  $('histProvince').value = st.province;
-}
+const drawPicker = areaPicker({ rg: 'histRegion', p: 'histProvince', d: 'histDistrict', sd: 'histSub' }, selectArea);
 
 function renderSensors() {
   $('histSensors').innerHTML = SENSOR_ORDER.map((s) => `<button class="chip${st.sensors.has(s) ? ' on' : ''}" data-s="${s}" aria-pressed="${st.sensors.has(s)}">
@@ -524,11 +521,11 @@ function seg(id, cb) {
 function eventsCsv() {
   const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const iso = (x) => new Date((x + TZ) * 1000).toISOString().slice(0, 16).replace('T', ' ');
-  const head = ['first_seen_th', 'last_seen_th', 'days_seen', 'detections', 'max_frp_mw', 'latitude', 'longitude', 'province', 'district', 'landcover', 'seen_last_24h', 'possible_factory'];
+  const head = ['first_seen_th', 'last_seen_th', 'days_seen', 'detections', 'max_frp_mw', 'latitude', 'longitude', 'region', 'province', 'district', 'subdistrict', 'landcover', 'seen_last_24h', 'possible_factory'];
   return `\ufeff${[head.join(','), ...selEvents().map((e) => [iso(e.first), iso(e.last), e.days, e.n, e.frp, e.lat.toFixed(5), e.lon.toFixed(5),
-    D.names[e.p]?.[1], D.names[e.d]?.[1], (LANDCOVER[e.lc] || LANDCOVER[0]).en, e.active ? 'yes' : 'no', e.industry ? 'yes' : 'no'].map(q).join(','))].join('\n')}`;
+    NAMES[e.rows[0].rg]?.[1], NAMES[e.p]?.[1], NAMES[e.d]?.[1], NAMES[e.sd]?.[1], (LANDCOVER[e.lc] || LANDCOVER[0]).en, e.active ? 'yes' : 'no', e.industry ? 'yes' : 'no'].map(q).join(','))].join('\n')}`;
 }
-const fileTag = () => `${st.province || 'TH'}_${new Date(frames[0].t0 * 1000 + TZ * 1000).toISOString().slice(0, 10)}_7d.csv`;
+const fileTag = () => `${areaFile(st.area)}_${new Date(frames[0].t0 * 1000 + TZ * 1000).toISOString().slice(0, 10)}_7d.csv`;
 
 export function initHistory() {
   playIcon();
@@ -538,7 +535,6 @@ export function initHistory() {
     st.basemap = v;
     if (mapReady) ['light', 'satellite'].forEach((b) => ['bm', 'ref'].forEach((k) => map.setLayoutProperty(`${k}-${b}`, 'visibility', b === v ? 'visible' : 'none')));
   });
-  $('histProvince').addEventListener('change', (e) => selectProvince(e.target.value));
   $('histConf').addEventListener('change', (e) => { st.conf = e.target.value; recompute(); });
   $('histSensors').addEventListener('click', (e) => {
     const s = e.target.closest('button')?.dataset.s;
@@ -563,7 +559,7 @@ export function initHistory() {
     const b = e.target.closest('button');
     if (!b) return;
     hideTip();
-    if (b.dataset.p) selectProvince(b.dataset.p); else setFrame(Number(b.dataset.i));
+    if (b.dataset.p) selectArea(b.dataset.p); else setFrame(Number(b.dataset.i));
   });
   mx.addEventListener('mousemove', (e) => {
     const b = e.target.closest('button[data-n]');
@@ -584,7 +580,7 @@ export function initHistory() {
   $('histEvents').addEventListener('click', openEvent);
   $('histEvents').addEventListener('keydown', (e) => { if (e.key === 'Enter') openEvent(e); });
   $('histCsvEvents').addEventListener('click', () => saveCsv(eventsCsv(), `fire_events_${fileTag()}`));
-  $('histCsvRows').addEventListener('click', () => saveCsv(toCsv(rows, D.names), `hotspots_${fileTag()}`));
+  $('histCsvRows').addEventListener('click', () => saveCsv(toCsv(rows), `hotspots_${fileTag()}`));
 
   // create the second map only when the section is scrolled into view
   new IntersectionObserver((en, ob) => { if (en[0].isIntersecting) { ob.disconnect(); initMap(); } }).observe($('histMap'));

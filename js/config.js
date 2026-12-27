@@ -56,6 +56,7 @@ export const OVERLAYS = [
   { id: 'buildings', th: 'รูปอาคาร (Building footprint)', en: 'Building footprints', on: false, minzoom: 13 },
   { id: 'provinces', th: 'ขอบเขตจังหวัด', en: 'Province boundary', on: true },
   { id: 'districts', th: 'ขอบเขตอำเภอ', en: 'District boundary', on: false },
+  { id: 'subdistricts', th: 'ขอบเขตตำบล (เมื่อเลือกจังหวัด)', en: 'Subdistrict boundary (after choosing a province)', on: true },
   { id: 'labels', th: 'ชื่อสถานที่', en: 'Place labels', on: true },
 ];
 
