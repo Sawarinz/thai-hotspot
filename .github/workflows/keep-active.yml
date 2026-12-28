@@ -1,0 +1,38 @@
+name: Keep scheduled updates active
+
+# GitHub turns off scheduled workflows in a public repository after 60 days without
+# activity. This adds one empty commit when the last commit is more than 30 days old,
+# so nothing happens while the project is being worked on.
+
+on:
+  schedule:
+    - cron: "23 3 * * 1"   # every Monday; several chances before day 60, as runs can be dropped
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Commit if the last commit is at least this many days old
+        default: "30"
+
+permissions:
+  contents: write
+
+jobs:
+  keep-active:
+    # not in forks: their owners decide for themselves
+    if: github.repository == 'Sawarinz/thai-hotspot'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          DAYS: ${{ inputs.days || '30' }}
+        run: |
+          age=$(( ($(date +%s) - $(git log -1 --format=%ct)) / 86400 ))
+          echo "Last commit: $age days ago (limit $DAYS)"
+          if [ "$age" -lt "$DAYS" ]; then
+            echo "Nothing to do"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "Keep scheduled updates active"
+          git push

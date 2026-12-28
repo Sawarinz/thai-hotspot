@@ -3,7 +3,7 @@
 **Live site · เปิดใช้งาน: https://sawarinz.github.io/thai-hotspot/**
 
 A web map and dashboard for near-real-time NASA FIRMS hotspots over Thailand, built with MapLibre GL JS.
-It is a static site: a GitHub Action fetches new data every 30 minutes and deploys to GitHub Pages, so
+It is a static site: a GitHub Action fetches new data several times a day and deploys to GitHub Pages, so
 there is no server to run and your FIRMS key never reaches the browser.
 
 **Features**
@@ -24,7 +24,7 @@ there is no server to run and your FIRMS key never reaches the browser.
 - Thai / English switch. Works on phones (filters and dashboard open as slide-in panels).
 
 ```
-GitHub Action (every 30 min)                     GitHub Pages (static)
+GitHub Action (on a schedule)                    GitHub Pages (static)
   FIRMS API ──► scripts/fetch_firms.py ──► data/hotspots.json ──► index.html + js/ (MapLibre)
                  + subdistrict tagging              data/meta.json
                  + land-cover sampling (Esri/IO LULC)
@@ -40,7 +40,7 @@ GitHub Action (every 30 min)                     GitHub Pages (static)
 4. Optional: check it works:
    `https://firms.modaps.eosdis.nasa.gov/mapserver/mapkey_status/?MAP_KEY=YOUR_KEY`
 
-The key allows 5,000 requests per 10 minutes. This app uses 8 requests every 30 minutes.
+The key allows 5,000 requests per 10 minutes. This app uses 8 requests per update.
 
 > ไทย: เข้า https://firms.modaps.eosdis.nasa.gov/api/map_key/ → กรอกอีเมล → กด Submit → ระบบจะส่ง MAP_KEY (32 ตัวอักษร) ทางอีเมล
 > นำไปใส่เป็น GitHub Secret ชื่อ `FIRMS_MAP_KEY` (ดูขั้นตอนที่ 2) **ห้ามใส่ key ลงในโค้ดโดยตรง**
@@ -55,12 +55,14 @@ No other key is needed. Every map layer uses free, keyless services.
 1. **Fork** this repository, then open the **Actions** tab of your fork and enable workflows.
 2. **Settings → Secrets and variables → Actions → New repository secret**: name `FIRMS_MAP_KEY`, value = your key (recommended).
 3. **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-4. **Actions → "Update hotspots and deploy" → Run workflow** (the first run). After that it runs every 30 minutes.
+4. **Actions → "Update hotspots and deploy" → Run workflow** (the first run). After that it runs on a schedule.
 5. The site is at `https://<YOUR-USER>.github.io/thai-hotspot/`.
 
 Notes
-- GitHub can delay scheduled runs by 5–15 minutes when it is busy. On public repositories GitHub also disables schedules
-  after 60 days with no commits; re-enable them on the Actions tab.
+- The schedule tries four times an hour, but GitHub delays or drops many scheduled runs, so updates can be hours apart.
+  The update time is at the top of the page. For new data right away, use **Run workflow**.
+- On public repositories GitHub disables schedules after 60 days without activity. `keep-active.yml` prevents this here by
+  adding an empty commit when the last one is more than 30 days old. To use it in a fork, change the repository name in it.
 - The page checks for new data every 5 minutes and reloads it automatically.
 
 ## 3. Run locally
@@ -134,6 +136,7 @@ scripts/dev_server.py       local server, with the endpoint behind "Update data"
 scripts/prepare_boundaries.sh   one-time boundary preparation
 data/boundaries/      regions, provinces, districts, subdistricts (one file per province), country, names
 .github/workflows/update-and-deploy.yml
+.github/workflows/keep-active.yml
 ```
 
 ## Contributing and license

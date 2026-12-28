@@ -2,7 +2,9 @@ name: Update hotspots and deploy
 
 on:
   schedule:
-    - cron: "*/30 * * * *"   # every 30 min (GitHub may delay scheduled runs by a few minutes)
+    # Four tries an hour, away from the busy start of the hour. GitHub delays or drops many
+    # scheduled runs, so the real updates are often hours apart.
+    - cron: "8,23,38,53 * * * *"
   push:
     branches: [main]
   workflow_dispatch:
